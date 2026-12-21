@@ -1,0 +1,4 @@
+interface:
+  display_name: "Study Coach"
+  short_description: "Plan study sessions and practice from your Obsidian notes"
+  default_prompt: "Use $study-coach to help me decide what to study today."
