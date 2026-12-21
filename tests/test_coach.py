@@ -77,6 +77,112 @@ class CoachTest(unittest.TestCase):
         self.ask()
         self.assertEqual(invoke("resume", {"student":"Sam"})["pending"][0]["id"],"q1")
 
+    def test_discovery_is_read_only_and_requires_explicit_scope(self):
+        self.assertEqual(run(self.v, "probe", {})["folder"], "new")
+        with self.assertRaises(ValueError):
+            run(self.v, "preview", {})
+        (self.v / ".Hidden.md").write_text("# Hidden")
+        (self.v / "Draft.md").symlink_to(self.private / "Secret.md")
+        with patch("vault.Vault.read", side_effect=AssertionError("opened a note")):
+            preview = run(self.v, "preview", dict(sources={"Vault":"."}, exclude=["Physics/Journal"]))
+            self.assertEqual(preview["count"], 2)
+            self.assertEqual(preview["folders"], {"English":1, "Physics":1})
+            selected = run(self.v, "preview", dict(sources={"Class":"Physics"},
+                                                    exclude=["Physics/Journal"], query="motion"))
+            self.assertEqual(selected["examples"], ["Physics/Motion.md"])
+            self.assertNotIn("Secret", json.dumps(preview))
+            self.assertNotIn("English", json.dumps(selected))
+        self.assertFalse(self.home.exists())
+
+    def test_name_and_context_survive_a_fresh_start(self):
+        result = self.act("init", **SETUP, name="Sami")
+        self.assertEqual(result["name"], "Sami")
+        self.assertEqual(self.act("resume")["name"], "Sami")
+        self.assertIn("Sami", self.act("view")["fragment"])
+        self.assertEqual(self.act("profile", name="Sammy")["name"], "Sammy")
+        self.assertEqual(self.act("resume")["name"], "Sammy")
+        self.assertEqual((self.home/".gitignore").read_text(), "*\n")
+        with self.assertRaises(ValueError):
+            self.act("profile", name="   ")
+        self.assertEqual(self.act("resume")["name"], "Sammy")
+
+    def test_legacy_profile_falls_back_to_student(self):
+        self.start()
+        self.assertEqual(self.act("resume")["name"], "Sam")
+
+    def test_exact_note_selection_does_not_expand(self):
+        permitted = [SOURCE["path"]]
+        with patch("vault.Vault.read", autospec=True, return_value="# Constant velocity") as reader:
+            result = self.act("init", **SETUP, include=permitted)
+            self.assertEqual([call.args[-1] for call in reader.call_args_list], permitted)
+        self.assertEqual(result["index"]["count"], 1)
+        (self.v / "Physics/New.md").write_text("# New")
+        self.assertEqual(self.act("rebuild")["index"]["count"], 1)
+        self.assertEqual(self.act("find")["matches"], 1)
+        with self.assertRaises(ValueError):
+            self.act("read", path="Physics/New.md")
+        self.assertNotIn("New.md", (self.home/"Note map.json").read_text())
+        (self.v / SOURCE["path"]).unlink()
+        self.assertEqual(self.act("resume")["index"]["missing"], permitted)
+        self.assertEqual(self.act("resume")["index"]["count"], 0)
+        self.assertEqual(self.act("profile", include=None)["index"]["count"], 2)
+
+    def test_bad_scope_never_expands_or_leaves_a_record(self):
+        for bad in ([], ["../x.md"], ["Physics/Journal/Secret.md"], ["Study Coach/x.md"],
+                    ["Physics/no.md"], ["English/Subtext.md", "Physics/no.md"], ["Other/x.md"]):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.act("init", **SETUP, include=bad)
+            self.assertFalse((self.home / "Records.json").exists())
+            self.assertFalse((self.home / "Note map.json").exists())
+        self.start()
+        with self.assertRaises(ValueError):
+            self.act("profile", include=[])
+        self.assertEqual(self.act("resume")["index"]["count"], 2)
+
+    def test_first_write_failure_does_not_strand_setup(self):
+        with patch("vault.Vault.save", side_effect=PermissionError("read only")):
+            with self.assertRaises(PermissionError):
+                self.act("init", **SETUP)
+        self.assertEqual(self.act("probe")["folder"], "empty")
+        self.start()
+
+    def test_source_use_counts_practice_separately_from_indexing(self):
+        self.start()
+        self.assertEqual(self.act("resume")["index"]["practiced"], 0)
+        self.ask()
+        self.assertEqual(self.act("resume")["index"]["practiced"], 0)
+        self.answer()
+        self.ask("q2")
+        self.answer("a2", "q2", support="hint")
+        self.assertEqual(self.act("resume")["index"]["practiced"], 1)
+        hit = self.act("find", query="Motion")["notes"][0]
+        self.assertEqual(hit["practice"], dict(answers=2, independent=1, last=MON))
+        self.assertEqual(self.act("find", subject="English")["notes"][0]["practice"]["answers"], 0)
+
+    def test_changed_text_under_same_heading_is_flagged(self):
+        self.start()
+        self.ask()
+        (self.v / SOURCE["path"]).write_text("# Constant velocity\nA revised explanation.")
+        self.act("find")
+        self.assertEqual(self.act("resume")["recheck_sources"], ["q1"])
+        self.assertEqual(self.act("resume")["recheck_sources"], ["q1"])
+
+    def test_cli_onboarding_and_display_name_preserve_identity(self):
+        def call(cmd, payload):
+            p = subprocess.run([sys.executable, "-I", "-B", str(SCRIPTS/"coach.py"), "--vault",
+                                str(self.v), cmd], input=json.dumps(payload), capture_output=True, text=True)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            return json.loads(p.stdout)
+        result = call("preview", {"sources":{"Reading":"."}, "query":"subtext"})
+        self.assertEqual(result["examples"], ["English/Subtext.md"])
+        self.assertFalse(self.home.exists())
+        call("init", dict(**SETUP, name="Sammy", include=result["examples"]))
+        r = call("resume", {"student":"Sam"})
+        self.assertEqual((r["name"],r["index"]["count"]), ("Sammy", 1))
+        fragment = call("view", {"student":"Sam"})["fragment"]
+        self.assertIn('"student": "Sam"',fragment)
+        self.assertIn('"name": "Sammy"',fragment)
+
     def test_originals_private_paths_and_links(self):
         source = self.v / SOURCE["path"]
         original = source.read_bytes()

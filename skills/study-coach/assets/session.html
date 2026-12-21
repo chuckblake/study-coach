@@ -70,7 +70,7 @@
  }
  function meta(box,text){return el(box,"p",text,"sub")}
  function sources(box,refs){
-   const d=el(box,"details","","sub");el(d,"summary","Class notes");
+   const d=el(box,"details","","sub");el(d,"summary","Your notes");
    refs.forEach(s=>meta(d,s.path+(s.heading?" · "+s.heading:"")));
  }
  function request(box,label,prompt){
@@ -202,7 +202,7 @@
  function draw(){
    main.replaceChildren();
    for(const b of nav.children)b.setAttribute("aria-pressed",String(b.textContent===page));
-   meta(main,data.date+" · "+data.student);
+   meta(main,page==="Today"?"Hi, "+data.name+"! · "+data.date:data.date+" · "+data.name);
    if(data.kind!=="daily")material();
    else if(page==="This week")week();
    else if(page==="Progress")progress();

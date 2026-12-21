@@ -1,4 +1,4 @@
 interface:
   display_name: "Study Coach"
-  short_description: "Plan study sessions and practice from your Obsidian notes"
-  default_prompt: "Use $study-coach to help me decide what to study today."
+  short_description: "Study from your Obsidian notes, one question at a time"
+  default_prompt: "Use $study-coach here in chat. Help me get set up or pick up where we left off."

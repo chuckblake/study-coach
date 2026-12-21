@@ -2,6 +2,7 @@
 """Study Coach. One JSON request via stdin, one verified result via stdout."""
 import argparse
 import json
+import os
 from pathlib import Path
 import sys
 from datetime import date, datetime
@@ -9,8 +10,8 @@ from zoneinfo import ZoneInfo
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from vault import Vault, check, ident, string
-from notes import citations, excerpt, refresh, search
+from vault import HOME, Vault, check, ident, string
+from notes import citations, excerpt, preview, refresh, search
 from planning import history, schedule
 
 EDIT = {"profile", "goal", "ask", "hint", "skip", "answer", "correct", "material"}
@@ -28,8 +29,12 @@ def validate_date(day):
 
 def profile(payload, current=None):
     result = dict(current or {"exclude": [], "availability": {}, "preferences": ""})
-    fields = {"timezone", "weekly", "availability", "preferences", "sources", "exclude", "level"}
+    fields = {"timezone", "weekly", "availability", "preferences", "sources", "exclude",
+              "include", "level", "name"}
     result.update({k: v for k, v in payload.items() if k in fields})
+    if "name" in result:
+        result["name"] = string(result["name"], 80).strip()
+        check(result["name"].isprintable(), "Choose a name on one line.")
     ZoneInfo(result["timezone"])
     check(isinstance(result["weekly"], list) and len(result["weekly"]) == 7,
           "Provide seven daily minute totals, starting Monday.")
@@ -86,6 +91,7 @@ def mutate(data, cmd, req, notes, day):
             check(original["goal"] == rec["goal"] and original["concept"] == rec["concept"],
                   "A revision must refer to the same goal and concept.")
         citations(notes, rec["sources"])
+        rec["source_stamps"] = {s["path"]: notes[s["path"]]["stamp"] for s in rec["sources"]}
         rec.update(day=day, hinted=False)
         data["questions"][key] = rec
         return rec
@@ -130,6 +136,18 @@ def mutate(data, cmd, req, notes, day):
     raise ValueError("Unknown action.")
 
 
+def practice_by_note(data):
+    counts = {}
+    for attempt in data["attempts"].values():
+        question = data["questions"][attempt["question"]]
+        for path in {ref["path"] for ref in question["sources"]}:
+            row = counts.setdefault(path, dict(answers=0, independent=0, last=""))
+            row["answers"] += 1
+            row["independent"] += int(attempt["support"] == "independent")
+            row["last"] = max(row["last"], attempt["day"])
+    return counts
+
+
 def resume(data, summary, day, notes):
     pending = [q for q in data["questions"].values() if not q.get("done")
                and not data["goals"][q["goal"]].get("closed")]
@@ -137,19 +155,27 @@ def resume(data, summary, day, notes):
     for q in pending:
         try:
             citations(notes, q["sources"])
+            if any(notes[path]["stamp"] != stamp for path, stamp in q.get("source_stamps", {}).items()):
+                stale.append(q["id"])
         except ValueError:
             stale.append(q["id"])
     groups, _, methods = history(data, day)
-    return dict(profile=data["profile"], index=summary, goals=list(data["goals"].values()),
+    summary["practiced"] = len(notes.keys() & practice_by_note(data).keys())
+    return dict(name=data["profile"].get("name", data["student"]),
+                profile=data["profile"], index=summary, goals=list(data["goals"].values()),
                 pending=pending, recheck_sources=stale, progress=groups, methods=methods,
                 today=schedule(data, day, 1)["days"][0])
 
 
 def run(path, cmd, req, as_of=None):
     vault = Vault(path)
-    if cmd == "probe":
+    if cmd in ("probe", "preview"):
         with vault.connect(cmd, None):
-            return dict(folder=vault.probe())
+            if cmd == "preview":
+                return preview(vault, req)
+            state = vault.probe()
+            target = vault.path if state == "new" else vault.path / HOME
+            return dict(folder=state, writable=os.access(target, os.W_OK | os.X_OK))
     owner = string(req["student"], 80)
     with vault.connect(cmd, owner):
         if cmd == "init":
@@ -167,13 +193,17 @@ def run(path, cmd, req, as_of=None):
             check(req.get("revision") == data["revision"], "Record changed. Resume and reconcile before retrying.")
         if cmd == "profile":
             mutate(data, cmd, req, {}, day)
-        entries, stats = refresh(vault, cmd in ("init", "profile", "rebuild"))
+        entries, stats = refresh(vault, cmd in ("init", "profile", "rebuild"),
+                                 cmd == "init" or (cmd == "profile" and "include" in req))
         if cmd == "init":
             check(entries, "No readable Markdown notes. Check the approved folders before setup.")
         if cmd in ("resume", "init", "profile", "rebuild"):
             result = resume(data, stats, day, entries)
         elif cmd == "find":
             result = search(entries, req)
+            practiced = practice_by_note(data)
+            for note in result["notes"]:
+                note["practice"] = practiced.get(note["path"], dict(answers=0, independent=0, last=None))
         elif cmd == "read":
             result = excerpt(vault, entries, req)
         elif cmd == "week":
@@ -201,7 +231,7 @@ def run(path, cmd, req, as_of=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--vault", required=True)
-    parser.add_argument("action", choices=sorted(EDIT | {"init", "probe", "resume", "week", "find",
+    parser.add_argument("action", choices=sorted(EDIT | {"init", "probe", "preview", "resume", "week", "find",
                                                          "read", "record", "view", "rebuild"}))
     args = parser.parse_args()
     try:

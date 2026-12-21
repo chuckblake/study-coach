@@ -116,7 +116,7 @@ class Vault:
     def connect(self, mode, owner):
         with directory_root(self.path) as root:
             self.root = root
-            if mode == "probe":
+            if mode in ("probe", "preview"):
                 yield
                 return
             if mode == "init":
@@ -135,7 +135,22 @@ class Vault:
                         self.data = json.loads(read_file(home, DB))
                         check(self.data.get("version") == 1 and self.data.get("student") == owner,
                               "Wrong student or unsupported record format. Verify the vault and alias.")
-                    yield
+                    if mode == "init":
+                        # The directory was empty under the lock. Keep private records
+                        # out of a new Git commit and allow a failed init to be retried.
+                        try:
+                            replace(home, ".gitignore", "*\n")
+                            yield
+                        except Exception:
+                            if DB not in os.listdir(home):
+                                for name in ("Note map.json", ".gitignore"):
+                                    try:
+                                        os.unlink(name, dir_fd=home)
+                                    except FileNotFoundError:
+                                        pass
+                            raise
+                    else:
+                        yield
                 finally:
                     fcntl.flock(home, fcntl.LOCK_UN)
 
@@ -158,7 +173,7 @@ class Vault:
                 replace(folder, filename, text)
         return HOME + "/Materials/" + filename
 
-    def scope(self, sources, exclude):
+    def scope(self, sources, exclude, include=None):
         check(isinstance(sources, dict) and sources, "Select at least one course folder.")
         check(isinstance(exclude, list), "Expected a list of exclusions.")
         self.excluded = [location(parts(e)) for e in exclude]
@@ -172,8 +187,36 @@ class Vault:
                 check(location(root[:n]) != location(other[:n]), "Course folders overlap.")
             with directory(self.root, root):
                 self.roots[label] = root
+        self.selected = None
+        if include is not None:
+            check(isinstance(include, list) and include, "Select one or more exact Markdown paths.")
+            self.selected = {}
+            for path in include:
+                names = parts(path)
+                course = next((label for label, root in self.roots.items()
+                               if names[:len(root)] == root), None)
+                check(course and path.lower().endswith(".md") and not blocked(names, self.excluded),
+                      "Selection outside study scope.")
+                check(path not in self.selected, "Duplicate selection.")
+                self.selected[path] = course
 
     def files(self):
+        def stamp(st):
+            return [st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns]
+
+        # A fixed reading list must stay fixed even when new notes arrive.
+        if self.selected is not None:
+            for path, course in self.selected.items():
+                names = parts(path)
+                try:
+                    with directory(self.root, names[:-1]) as parent:
+                        st = os.stat(names[-1], dir_fd=parent, follow_symlinks=False)
+                except (FileNotFoundError, NotADirectoryError):
+                    continue
+                if stat.S_ISREG(st.st_mode) and st.st_nlink == 1:
+                    yield path, course, stamp(st)
+            return
+
         def visit(folder, path, course):
             with os.scandir(folder) as entries:
                 for item in entries:
@@ -188,8 +231,7 @@ class Vault:
                     elif item.name.lower().endswith(".md") and item.is_file(follow_symlinks=False):
                         st = item.stat(follow_symlinks=False)
                         if st.st_nlink == 1:
-                            stamp = [st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns]
-                            yield "/".join(child), course, stamp
+                            yield "/".join(child), course, stamp(st)
 
         for course, root in self.roots.items():
             with directory(self.root, root) as folder:
@@ -197,6 +239,7 @@ class Vault:
 
     def read(self, path):
         names = parts(path)
+        check(self.selected is None or path in self.selected, "Outside selected notes.")
         check(path.lower().endswith(".md") and not blocked(names, self.excluded)
               and any(names[:len(r)] == r for r in self.roots.values()), "Outside study scope.")
         with directory(self.root, names[:-1]) as parent:

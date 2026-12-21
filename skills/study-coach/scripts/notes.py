@@ -48,9 +48,30 @@ def outline(text, path):
                 ("title", "tags", "subject", "unit", "topic", "aliases") if k in meta}, date=day)
 
 
-def refresh(vault, rebuild=False):
+def preview(vault, req):
+    """Look at names only. Do not open notes, read a student record or create a cache."""
+    vault.scope(req.get("sources"), req.get("exclude", []), req.get("include"))
+    terms = re.findall(r"\w+", norm(req.get("query", "")))
+    offset = req.get("offset", 0)
+    check(type(offset) is int and offset >= 0, "Invalid offset.")
+    folders = Counter()
+    matches = []
+    for path, subject, _ in vault.files():
+        root = vault.roots[subject]
+        relative = path.split("/")[len(root):]
+        if not all(term in norm(" ".join(relative)) for term in terms):
+            continue
+        key = "/".join((*root, relative[0])) if len(relative) > 1 else "/".join(root)
+        folders[key or "."] += 1
+        matches.append(path)
+    matches.sort()
+    return dict(count=len(matches), folders=dict(folders.most_common(20)),
+                examples=matches[offset:offset+12], more=len(matches) > offset+12)
+
+
+def refresh(vault, rebuild=False, verify_selection=False):
     profile = vault.data["profile"]
-    vault.scope(profile["sources"], profile["exclude"])
+    vault.scope(profile["sources"], profile["exclude"], profile.get("include"))
     try:
         old = json.loads(read_file(vault.home, CACHE))
     except (FileNotFoundError, json.JSONDecodeError):
@@ -66,6 +87,9 @@ def refresh(vault, rebuild=False):
                 continue
             changed.append(path)
         current[path] = entry
+    if verify_selection and vault.selected is not None:
+        check(set(current) == set(vault.selected),
+              "Some selected notes are missing or unreadable. Check your selection.")
     removed = sorted(set(old) - set(current))
     if changed or removed or rebuild:
         replace(vault.home, CACHE, json.dumps(current, ensure_ascii=False, sort_keys=True))

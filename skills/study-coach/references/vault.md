@@ -2,21 +2,28 @@
 
 Use a desktop workspace with Python 3.9+ on macOS or Linux. Invoke `python3 -I -B "/absolute/path/to/this/skill/scripts/coach.py" --vault "/absolute/path/to/student/vault" ACTION`. The vault argument always points to the existing parent vault. Resolve the script path from this skill, regardless of working directory. Send a JSON object on stdin except for probe. Use a JSON serializer and pass data separately from shell code, especially for multiline answers. Avoid putting personal data in command arguments or temporary files.
 
-All requests except probe require `student`, the exact alias set at initialization. Each successful call returns the current revision. Include that integer as `revision` on edits. After a conflict, resume, compare the current record and apply only the remaining change. Never replay a stale full profile. Use stable, unique lowercase ASCII IDs including digits, hyphens or underscores, up to 80 characters. Never recycle an attempt ID. Keep the same ID on transport retries.
+All requests except `probe` and `preview` require `student`, the exact stable name chosen at initialization. Successful record operations return the current revision. Include that integer as `revision` on edits. After a conflict, resume, compare the current record and apply only the remaining change. Never replay a stale full profile. Use stable, unique lowercase ASCII IDs including digits, hyphens or underscores, up to 80 characters. Never recycle an attempt ID. Keep the same ID on transport retries.
 
-## Setup example
+## Setup in chat
 
-`probe` only reports new, empty or existing. It reveals no student information.
+Use the root containing the source folders. Keep one learner per vault. All state belongs in the root’s `Study Coach/` directory. `Records.json` holds the student key, profile, goals, questions, answers and feedback together. `Note map.json` is a disposable outline cache. `Materials/` contains requested snapshots. New setups add a local `.gitignore` for the directory. Sync tools can still copy the contents.
 
-`init` creates the records and map after checking the approved sources. An explicit dot folder includes all visible Markdown except exclusions and coach output. Prefer narrow, non-overlapping course roots relative to the vault. Exclusions are vault-relative paths to subtrees or files. The weekly array starts Monday. Overrides use ISO dates.
+1. `probe` reports new, empty or existing and a best-effort `writable` flag. It never creates a folder, lists notes or exposes a student. If existing, use `resume` with the established identity. Never initialize over files.
+2. Only after the learner chooses access, call `preview` with explicit `sources` and optional `exclude`, `include`, `query` and `offset`. It returns up to 20 folder counts, 12 matching paths and a `more` flag. Query terms must occur in the relative path. Neither probe nor preview reads note bodies or writes anything.
+3. Use only the chosen scope for `init`. Give non-overlapping folder roots relative to the vault. A single dot root includes all visible Markdown except exclusions and coach output. Use it only after explicit whole-vault permission. Exclusions are paths to files or subtrees. A nonempty `include` list limits discovery, reads and future refreshes to those exact Markdown files. A preview query alone does not restrict future indexing. Never discard a preview filter the learner wanted to keep. Do not use exclusions to approximate a fixed list.
+4. The weekly array starts Monday. Save the chosen name as `student` and `name`. A later `profile` edit can change the displayed `name` without changing the student key. Older records default to their original key.
+
+Examples for a single folder, the whole vault with an exclusion, and setup with a fixed selection follow. Each line is a separate request.
 
 ```json
-{"student":"Sam","sources":{"Physics":"Courses/Physics","English":"Courses/English"},"exclude":["Courses/English/Private"],"timezone":"America/New_York","weekly":[20,0,30,20,0,30,20],"preferences":"Ask for a prediction before showing the diagram."}
+{"sources":{"Science":"Courses/Science"},"query":"Motion"}
+{"sources":{"Vault":"."},"exclude":["Journal","Private"]}
+{"student":"Sam","name":"Sam","sources":{"Science":"Courses/Science"},"include":["Courses/Science/Motion.md"],"timezone":"America/New_York","weekly":[15,15,15,15,15,0,0]}
 ```
 
-`resume` takes just the student. The index refreshes on access. Check counts, missing notes, skipped files, stale pending references, active goals, completed minutes and next checks. Use `rebuild` to rescan all outlines. If a configured source root was removed, use `profile` with the corrected roots.
+`resume` takes just the stable student key. The index refreshes on access. Check counts, missing notes, skipped files, changed sources, goals, completed minutes and next checks. `index.practiced` counts distinct currently indexed notes cited by questions with submitted answers. Each `find` hit includes total answers, independent attempts and last practice date. Never infer a pass from these counts. If an open question appears in `recheck_sources`, inspect the current note and resolve the change before continuing. Use `rebuild` to rescan outlines. If a configured root was removed, use `profile` with corrected roots.
 
-`profile` takes the fields to change. Supply the entire sources or exclusions list when changing either. The availability object merges by date and null clears a single override. Convert “another 10 minutes today” to minutes already used plus 10. Recheck that the folder scope is still authorized.
+`profile` takes the fields to change. Supply a complete replacement for any sources, exclusions or selected paths being changed. Only send `include: null` to return to folder-based access after the learner explicitly expands scope. The availability object merges by date and null clears a single override. Convert “another 10 minutes today” to minutes already used plus 10. Recheck that the folder scope is still authorized.
 
 ```json
 {"student":"Sam","revision":1,"availability":{"2026-12-22":0,"2026-12-23":30}}

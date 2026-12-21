@@ -11,7 +11,8 @@ TEMPLATE = Path(__file__).resolve().parents[1] / "assets" / "session.html"
 
 def render(vault, entries, req, day, mode):
     data = vault.data
-    snapshot = {"date": day, "student": data["student"]}
+    snapshot = {"date": day, "student": data["student"],
+                "name": data["profile"].get("name", data["student"])}
     if mode == "material":
         kind = req["kind"]
         check(kind in ("guide", "lesson", "flashcards", "exam"), "Unknown material kind.")
